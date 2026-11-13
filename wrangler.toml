@@ -1,0 +1,9 @@
+name = "pizza-contest"
+pages_build_output_dir = "public"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "pizza-contest"
+database_id = "531ff33a-b88a-43cd-bacd-a317c5ed2f83"
+migrations_dir = "migrations"
