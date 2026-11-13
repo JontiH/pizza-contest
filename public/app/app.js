@@ -1,5 +1,5 @@
 import { CATEGORY_LABELS, METHODS } from "/assets/tally.js";
-import { $, $$, ApiError, api, esc, fmt, toast } from "/assets/ui.js";
+import { $, $$, ApiError, api, esc, fmt, medal, toast } from "/assets/ui.js";
 import { askLocation, attachPlaceSearch, drawMap, locationFields } from "/app/places.js";
 
 const view = $("#view");
@@ -86,6 +86,7 @@ function renderMain() {
   // Vote and Results stay visible but greyed out until the host opens them.
   const tabs = [
     ["lineup", "Lineup", true],
+    ["info", "Info", true],
     ["vote", "Vote", me.phase !== "signup"],
     ["results", "Results", ["closed", "revealed"].includes(me.phase)],
     ...(me.admin ? [["admin", "Admin", true]] : []),
@@ -108,6 +109,7 @@ async function loadTab() {
   location.hash = tab;
   try {
     if (tab === "lineup") await renderLineup();
+    if (tab === "info") await renderInfo();
     if (tab === "vote") await renderTaste();
     if (tab === "results") renderResultsLinks();
     if (tab === "admin") await renderAdmin();
@@ -120,32 +122,28 @@ async function loadTab() {
 const mapsUrl = (p) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${p.restaurant} ${p.address || ""} Toronto`)}`;
 const mapLink = (p) => `<a class="map-link" href="${mapsUrl(p)}" target="_blank" rel="noopener noreferrer">Map</a>`;
 
-function championCard(board, open) {
-  const unclaimed = board.pizzas.filter((p) => p.champion && !p.bringer);
-  const mine = board.pizzas.filter((p) => p.champion && p.mine);
-  if (!open || (!unclaimed.length && !mine.length)) return "";
+const ORDINAL = { 1: "1st", 2: "2nd", 3: "3rd" };
+const champBadge = (p) => (p.champion ? (p.placing ? medal("v1", p.placing) : `<span class="badge champ">🏆 v1</span>`) : "");
+const pizzaName = (p) => (p.kind ? esc(p.kind) : p.category === "platonic" ? "Cheese" : "??");
+let editingPick = false;
+let editingChamp = null;
+
+// Shown to people who haven't picked anything yet.
+function championCard(board) {
+  const unclaimed = board.pizzas.filter((p) => p.champion && !p.bringer).sort((a, b) => (a.placing || 9) - (b.placing || 9));
+  if (!unclaimed.length) return "";
   return `
     <section class="card champs">
-      ${
-        unclaimed.length
-          ? `<h2 style="margin-top:0">Not sure what to bring?</h2>
-             <p class="hint">Last contest's top ${board.pizzas.filter((p) => p.champion).length} need someone to bring them back.</p>
-             <ul class="cards">${unclaimed
-               .map(
-                 (p) => `<li class="row champ-row">
-                   <span class="grow">🏆 <strong>${esc(p.restaurant)}</strong>${p.kind ? ` · ${esc(p.kind)}` : ""} ${mapLink(p)}</span>
-                   <button class="small" data-act="claim" data-id="${p.id}">I'll bring it</button>
-                 </li>`
-               )
-               .join("")}</ul>`
-          : ""
-      }
-      ${mine
+      <h3>Not sure what to bring?</h3>
+      <p class="hint">Last contest's top pizzas need someone to bring them back.</p>
+      <ul class="cards">${unclaimed
         .map(
-          (p) => `<p class="row champ-row"><span class="grow">You're bringing back 🏆 <strong>${esc(p.restaurant)}</strong> ${mapLink(p)}</span>
-            <button class="small secondary" data-act="unclaim" data-id="${p.id}">Unclaim</button></p>`
+          (p) => `<li class="row champ-row">
+            <span class="grow">${champBadge(p)} <strong>${esc(p.restaurant)}</strong>${p.kind ? ` · ${esc(p.kind)}` : ""} ${mapLink(p)}</span>
+            <button class="small" data-act="claim" data-id="${p.id}">I'll bring it</button>
+          </li>`
         )
-        .join("")}
+        .join("")}</ul>
     </section>`;
 }
 
@@ -153,63 +151,114 @@ function pizzaLine(p) {
   return `${p.box ? `<span class="badge box">#${p.box}</span> ` : ""}<strong>${esc(p.restaurant)}</strong>${p.kind ? ` · ${esc(p.kind)}` : ""}`;
 }
 
+function pickForm(own, editing) {
+  return `<form class="card stack" data-form="pizza" data-id="${own?.id || ""}" data-restaurant="${esc(own?.restaurant)}">
+    <h2 style="margin-top:0">${own ? "Edit your pizza" : "What are you bringing?"}</h2>
+    <label class="field">Restaurant
+      <input name="restaurant" required maxlength="60" placeholder="Start typing to search" value="${esc(own?.restaurant)}">
+    </label>
+    <input type="hidden" name="lat"><input type="hidden" name="lon"><input type="hidden" name="address">
+    <label class="field">Pizza type <span class="hint" data-kind-hint>(required for non-platonic)</span>
+      <input name="kind" maxlength="60" placeholder="e.g. Pepperoni, Vodka. Leave blank for plain cheese" value="${esc(own?.kind)}" ${own?.category === "non_platonic" ? "required" : ""}>
+    </label>
+    <label class="field">Extra notes <span class="hint">(optional)</span>
+      <input name="notes" maxlength="140" value="${esc(own?.notes)}">
+    </label>
+    <fieldset>
+      ${Object.entries(CATEGORY_LABELS)
+        .map(([k, l]) => `<label><input type="radio" name="category" value="${k}" required ${own?.category === k ? "checked" : ""}> ${l}</label>`)
+        .join("")}
+    </fieldset>
+    <div class="row">
+      <button>${own ? "Save" : "Add to the lineup"}</button>
+      ${editing ? `<button type="button" class="secondary" data-act="cancel-edit">Cancel</button>` : ""}
+      ${own && !own.arrived ? `<button type="button" class="link" data-act="remove-pizza" data-id="${own.id}">Remove my pizza</button>` : ""}
+    </div>
+  </form>`;
+}
+
+function myPicks(mine) {
+  return `<section class="card mine">
+    <h3>You're bringing</h3>
+    <ul class="cards">${mine
+      .map(
+        (p) => `<li class="row">
+          <span class="grow">${champBadge(p)} <strong>${esc(p.restaurant)}</strong> · ${pizzaName(p)}${p.notes ? `<br><span class="hint">${esc(p.notes)}</span>` : ""}</span>
+          ${
+            p.champion
+              ? `<button class="small secondary" data-act="edit-champ" data-id="${p.id}">Edit</button>
+                 <button class="small link" data-act="unclaim" data-id="${p.id}">Unclaim</button>`
+              : `<button class="small secondary" data-act="edit-pick">Edit</button>`
+          }
+        </li>
+        ${
+          editingChamp === p.id
+            ? `<li><form class="stack" data-form="champ" data-id="${p.id}">
+                <label class="field">Pizza type<input name="kind" maxlength="60" placeholder="${p.category === "platonic" ? "Cheese" : "e.g. Pepperoni"}" value="${esc(p.kind)}"></label>
+                <label class="field">Extra notes <span class="hint">(optional)</span><input name="notes" maxlength="140" value="${esc(p.notes)}"></label>
+                <div class="row"><button>Save</button><button type="button" class="secondary" data-act="cancel-edit">Cancel</button></div>
+              </form></li>`
+            : ""
+        }`
+      )
+      .join("")}</ul>
+  </section>`;
+}
+
+function lineupTable(board, cat, open) {
+  const rows = board.pizzas
+    .filter((p) => p.category === cat)
+    .sort((a, b) => b.champion - a.champion || (a.placing || 9) - (b.placing || 9) || a.id - b.id);
+  const body = rows.length
+    ? rows
+        .map(
+          (p) => `<tr class="${p.mine ? "is-mine" : ""}">
+            <td>
+              <strong>${esc(p.restaurant)}</strong> ${champBadge(p)}
+              ${p.box ? `<span class="badge box">#${p.box}</span>` : ""}
+              ${p.finished ? `<span class="badge done">finished</span>` : p.arrived ? `<span class="badge">on the table</span>` : ""}
+              <br>${mapLink(p)}
+            </td>
+            <td><strong>${pizzaName(p)}</strong>${p.notes ? `<br><span class="hint">${esc(p.notes)}</span>` : ""}</td>
+            <td>${
+              p.bringer
+                ? esc(p.bringer)
+                : open && p.champion
+                  ? `<button class="small" data-act="claim" data-id="${p.id}">I'll bring it</button>`
+                  : `<span class="hint">nobody yet</span>`
+            }</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="3" class="empty">Nobody yet.</td></tr>`;
+  return `
+    <h3 class="cat">${CATEGORY_LABELS[cat]} <span class="hint">${cat === "platonic" ? "plain cheese" : "anything goes"} · ${rows.length}</span></h3>
+    <table class="lineup">
+      <thead><tr><th>Restaurant</th><th>Pizza type</th><th>Brought by</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table>`;
+}
+
 async function renderLineup() {
   const board = await api("GET", "/api/board");
   me.phase = board.phase;
   const open = ["signup", "tasting"].includes(board.phase);
-  const own = board.pizzas.find((p) => p.mine && !p.champion);
-
-  const section = (cat) => {
-    const list = board.pizzas.filter((p) => p.category === cat);
-    return `
-      <h2>${CATEGORY_LABELS[cat]} <span class="hint">${cat === "platonic" ? "plain cheese" : "anything goes"}</span></h2>
-      <ul class="cards">${
-        list.length
-          ? list
-              .map(
-                (p) => `<li class="card">
-                  <div class="row">
-                    <div class="grow">
-                      ${pizzaLine(p)}
-                      ${p.champion ? ` <span class="badge champ">🏆 returning champion</span>` : ""}
-                      ${p.finished ? ` <span class="badge done">finished</span>` : p.arrived ? ` <span class="badge">on the table</span>` : ""}
-                      <p class="meta">${p.bringer ? `Brought by ${esc(p.bringer)}` : "Needs a volunteer"} · ${mapLink(p)}</p>
-                    </div>
-                  </div>
-                </li>`
-              )
-              .join("")
-          : `<li class="empty">Nobody yet.</li>`
-      }</ul>`;
-  };
+  const mine = board.pizzas.filter((p) => p.mine);
+  const own = mine.find((p) => !p.champion);
+  const showForm = open && (!mine.length || editingPick);
 
   $("#pane").innerHTML = `
-    ${
-      open
-        ? `<form class="card stack" data-form="pizza" data-id="${own?.id || ""}" data-restaurant="${esc(own?.restaurant)}">
-            <h2 style="margin-top:0">${own ? "Your pizza" : "What are you bringing?"}</h2>
-            <input name="restaurant" required maxlength="60" placeholder="Restaurant (start typing to search)" value="${esc(own?.restaurant)}">
-            <input type="hidden" name="lat"><input type="hidden" name="lon"><input type="hidden" name="address">
-            <input name="kind" maxlength="140" placeholder="Type of pizza or notes (e.g. Margherita, extra crispy)" value="${esc(own?.kind)}">
-            <fieldset>
-              ${Object.entries(CATEGORY_LABELS)
-                .map(
-                  ([k, l]) =>
-                    `<label><input type="radio" name="category" value="${k}" required ${own?.category === k ? "checked" : ""}> ${l}</label>`
-                )
-                .join("")}
-            </fieldset>
-            <div class="row">
-              <button>${own ? "Save" : "Add to the lineup"}</button>
-              ${own && !own.arrived ? `<button type="button" class="secondary" data-act="remove-pizza" data-id="${own.id}">Remove</button>` : ""}
-            </div>
-          </form>`
-        : `<p class="hint">The lineup is locked.</p>`
-    }
-    ${championCard(board, open)}
+    ${showForm ? pickForm(own, editingPick) : ""}
+    ${!showForm && mine.length ? myPicks(mine) : ""}
+    ${open && !mine.length ? championCard(board) : ""}
+    ${!open ? `<p class="hint">The lineup is locked.</p>` : ""}
+
+    <h2>Who's bringing what</h2>
+    ${lineupTable(board, "platonic", open)}
+    ${lineupTable(board, "non_platonic", open)}
+
     <div id="map" class="pizza-map" hidden></div>
-    ${section("platonic")}
-    ${section("non_platonic")}
+
     <h2>Who's coming (${board.guests.length})</h2>
     <ul class="guests">${board.guests
       .map((g) => `<li class="badge">${esc(g.name)}${g.checked_in ? " ✓" : ""}${g.bringing ? " 🍕" : ""}</li>`)
@@ -218,6 +267,59 @@ async function renderLineup() {
   const form = $('form[data-form="pizza"]');
   if (form) attachPlaceSearch(form);
   drawMap($("#map"), board.pizzas).catch(() => ($("#map").hidden = true));
+}
+
+// A small, safe subset of Markdown for the FAQ: "## " headings, "- "
+// bullets, **bold**, https links, blank lines between paragraphs. Text is
+// escaped before any markup is added.
+function miniMarkdown(src) {
+  const inline = (t) =>
+    esc(t)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const out = [];
+  let list = null;
+  for (const raw of src.split("\n")) {
+    const line = raw.trimEnd();
+    if (line.startsWith("- ")) {
+      if (!list) out.push((list = []));
+      list.push(`<li>${inline(line.slice(2))}</li>`);
+      continue;
+    }
+    list = null;
+    if (!line.trim()) continue;
+    if (line.startsWith("## ")) out.push(`<h3>${inline(line.slice(3))}</h3>`);
+    else out.push(`<p>${inline(line)}</p>`);
+  }
+  return out.map((x) => (Array.isArray(x) ? `<ul>${x.join("")}</ul>` : x)).join("");
+}
+
+async function renderInfo() {
+  const i = await api("GET", "/api/info");
+  const dest = [i.address, "Toronto"].filter(Boolean).join(", ");
+  const directions = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}`;
+  $("#pane").innerHTML = `
+    <section class="card info-where">
+      ${i.when ? `<h3>What day is this?</h3><p class="when-line">${esc(i.when)}</p>` : ""}
+      <h3>Where does Jonti live?</h3>
+      ${
+        i.address
+          ? `<p class="addr"><strong>${esc(i.address)}</strong>${i.unit ? `, ${esc(i.unit)}` : ""}</p>
+             <ul class="info-notes">
+               ${i.buzzer ? `<li>Buzzer code: <strong>${esc(i.buzzer)}</strong></li>` : ""}
+               ${i.parking ? `<li>${esc(i.parking)}</li>` : ""}
+             </ul>
+             <div id="info-map" class="pizza-map" hidden></div>
+             <a class="button" href="${directions}" target="_blank" rel="noopener noreferrer">Directions in Google Maps</a>`
+          : `<p class="hint">The host hasn't added the address yet.</p>`
+      }
+    </section>
+    <section class="faq">${miniMarkdown(i.body || "")}</section>`;
+  const lat = Number(i.lat);
+  const lon = Number(i.lon);
+  if (i.lat && Number.isFinite(lat) && Number.isFinite(lon)) {
+    drawMap($("#info-map"), [{ lat, lon, restaurant: i.address, kind: i.unit, bringer: "", champion: true, home: true }]).catch(() => {});
+  }
 }
 
 async function renderTaste() {
@@ -277,12 +379,11 @@ async function renderTaste() {
         <div class="score-picker">
           <input type="range" min="1" max="10" step="0.1" value="5.5" data-sync="range" aria-label="Score slider">
           <input type="number" class="big" name="score" min="1" max="10" step="0.01" required placeholder="–" data-sync="number" aria-label="Score">
-          <textarea name="note" maxlength="280" rows="2" placeholder="Notes (optional): crust, sauce, would you go back?"></textarea>
-          <p class="hint">Scores and notes are shown with your name after the party.</p>
+          <textarea name="note" maxlength="280" rows="2" placeholder="Notes (optional)"></textarea>
         </div>
         <div class="stack">
           <button>Save score, next slice</button>
-          <button type="button" class="secondary" data-act="skip">I can't get to box #${c.box} right now</button>
+          ${t.allowSkip ? `<button type="button" class="secondary" data-act="skip">Skip this pizza for now</button>` : ""}
         </div>
       </form>`;
   } else if (t.left > 0) {
@@ -299,7 +400,6 @@ function renderResultsLinks() {
     <div class="card stack">
       <h2 style="margin-top:0">Results</h2>
       <a class="button" href="/results/">Open the results explorer</a>
-      ${me.admin ? `<a class="button secondary" href="/app/count.html">Election night count (for the TV)</a>` : ""}
     </div>`;
 }
 
@@ -328,7 +428,24 @@ async function renderAdmin() {
         ${METHODS.map((m) => `<option value="${m.key}" ${a.settings.official_method === m.key ? "selected" : ""}>${m.label}</option>`).join("")}
       </select>
     </div>
-    <p class="row"><a href="/app/count.html">Election night count</a> · <a href="/results/">Results explorer</a></p>
+    <p class="row">
+      <label><input type="checkbox" data-act-change="allow-skip" ${a.settings.allow_skip === "1" ? "checked" : ""}> Let voters skip a pizza for now</label>
+    </p>
+    <p class="row"><a href="/results/">Preview results (admin only)</a></p>
+
+    <details class="card info-edit" ${a.settings.info_address ? "" : "open"}>
+      <summary><strong>Edit info</strong> <span class="hint">(the Info tab, approved guests only)</span></summary>
+      <form class="stack" data-form="info">
+        <label class="field">When<input name="when" maxlength="120" value="${esc(a.settings.info_when)}"></label>
+        <label class="field">Address<input name="address" maxlength="120" value="${esc(a.settings.info_address)}"></label>
+        <label class="field">Unit<input name="unit" maxlength="40" value="${esc(a.settings.info_unit)}"></label>
+        <label class="field">Buzzer code<input name="buzzer" maxlength="40" value="${esc(a.settings.info_buzzer)}"></label>
+        <label class="field">Parking<input name="parking" maxlength="200" value="${esc(a.settings.info_parking)}"></label>
+        <label class="field">FAQ <span class="hint">"## " starts a heading, "- " a bullet, **bold**</span>
+          <textarea name="body" rows="14" maxlength="5000">${esc(a.settings.info_body)}</textarea></label>
+        <button>Save info</button>
+      </form>
+    </details>
 
     <h2>Waiting for approval (${pending.length})</h2>
     ${
@@ -377,7 +494,7 @@ async function renderAdmin() {
           (p) => `<tr>
             <td>${p.box ? `<span class="badge box">#${p.box}</span>` : ""}</td>
             <td><strong>${esc(p.restaurant)}</strong>${p.kind ? ` · ${esc(p.kind)}` : ""}<br>
-              <span class="hint">${CATEGORY_LABELS[p.category]}${p.champion ? " · 🏆 champion" : ""} · ${p.scored} scores</span><br>
+              <span class="hint">${CATEGORY_LABELS[p.category]}${p.champion ? ` · 🏆 v1${p.placing ? ` ${ORDINAL[p.placing]}` : ""}` : ""} · ${p.scored} scores</span><br>
               <span class="hint">${p.lat != null ? `📍 ${esc(p.address || "on the map")}` : "Not on the map"}</span>
               <button class="small link" data-fix-location="${p.id}" data-name="${esc(p.restaurant)}">${p.lat != null ? "Move pin" : "Add pin"}</button></td>
             <td>${bringerSelect(p)}</td>
@@ -396,10 +513,12 @@ async function renderAdmin() {
       <p class="hint">Add as many as you like, for anyone or for nobody yet. Tick "Returning champion" for a champion slot.</p>
       <input name="restaurant" required maxlength="60" placeholder="Restaurant (start typing to search)">
       <input type="hidden" name="lat"><input type="hidden" name="lon"><input type="hidden" name="address">
-      <input name="kind" maxlength="140" placeholder="Type of pizza or notes (e.g. Margherita · 1st last time)">
+      <input name="kind" maxlength="60" placeholder="Pizza type, if known (blank = cheese)">
+      <input name="notes" maxlength="140" placeholder="Extra notes (optional)">
       <fieldset>
         ${Object.entries(CATEGORY_LABELS).map(([k, l]) => `<label><input type="radio" name="category" value="${k}" required> ${l}</label>`).join("")}
         <label><input type="checkbox" name="champion"> Returning champion</label>
+        <select name="placing" aria-label="Placing last time"><option value="">placing last time</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option></select>
       </fieldset>
       <select name="bringer_id"><option value="">Brought by nobody yet</option>${approved
         .map((u) => `<option value="${u.id}">${esc(u.name)}</option>`)
@@ -450,6 +569,16 @@ view.addEventListener("submit", async (e) => {
       case "pizza":
         if (form.dataset.id) await api("PATCH", `/api/pizzas/${form.dataset.id}`, locationFields(data));
         else await api("POST", "/api/pizzas", locationFields(data));
+        editingPick = false;
+        toast("Saved");
+        return loadTab();
+      case "info":
+        await api("POST", "/api/admin/settings", { info: data });
+        toast("Info saved");
+        return loadTab();
+      case "champ":
+        await api("PATCH", `/api/pizzas/${form.dataset.id}`, { kind: data.kind, notes: data.notes });
+        editingChamp = null;
         toast("Saved");
         return loadTab();
       case "score": {
@@ -481,6 +610,11 @@ view.addEventListener("click", async (e) => {
       return loadTab();
     }
     if (d.act === "login-back") return renderLogin("email");
+    if (d.act === "edit-pick" || d.act === "cancel-edit" || d.act === "edit-champ") {
+      editingPick = d.act === "edit-pick";
+      editingChamp = d.act === "edit-champ" ? Number(d.id) : null;
+      return loadTab();
+    }
     if (d.act === "claim") await api("POST", `/api/pizzas/${d.id}/claim`);
     else if (d.act === "unclaim") await api("POST", `/api/pizzas/${d.id}/unclaim`);
     else if (d.act === "remove-pizza") {
@@ -517,6 +651,11 @@ view.addEventListener("click", async (e) => {
   }
 });
 
+view.addEventListener("change", (e) => {
+  if (e.target.name !== "category" || !e.target.form || e.target.form.dataset.form !== "pizza") return;
+  e.target.form.querySelector("input[name=kind]").required = e.target.value === "non_platonic";
+});
+
 view.addEventListener("input", (e) => {
   const sync = e.target.dataset.sync;
   if (!sync) return;
@@ -537,6 +676,9 @@ view.addEventListener("change", async (e) => {
     } else if (el.dataset.bringer) {
       await api("POST", `/api/admin/pizzas/${el.dataset.bringer}`, { bringer_id: el.value || null });
       toast("Saved");
+    } else if (el.dataset.actChange === "allow-skip") {
+      await api("POST", "/api/admin/settings", { allow_skip: el.checked });
+      toast(el.checked ? "Voters can skip a pizza" : "Skipping turned off");
     } else if (el.dataset.actChange === "method") {
       await api("POST", "/api/admin/settings", { official_method: el.value });
       toast("Official method saved");

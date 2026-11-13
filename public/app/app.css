@@ -39,3 +39,26 @@ fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 1rem; flex-wrap
 .which { display: grid; gap: 0.4rem; background: var(--cream); border: 1px solid var(--line); }
 .which p { margin: 0; }
 .which .secondary { text-align: left; }
+.field { display: grid; gap: 0.25rem; font-size: 0.9rem; color: var(--muted); }
+.field input { color: var(--ink); font-size: 1rem; }
+.mine h3, .champs h3 { margin: 0 0 0.4rem; }
+.mine { border: 2px solid var(--good); }
+h3.cat { margin: 1rem 0 0.4rem; }
+table.lineup { width: 100%; background: var(--card); border-radius: 0.75rem; overflow: hidden; font-size: 0.92rem; }
+table.lineup th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); background: #fbf1e2; }
+table.lineup td { vertical-align: top; border-top: 1px solid var(--line); }
+table.lineup tr.is-mine td { background: #f1fbf3; }
+table.lineup td:nth-child(2) { min-width: 6rem; }
+table.lineup .map-link { margin-left: 0; }
+.info-where h3 { margin: 0 0 0.3rem; }
+.info-where h3 + p { margin-top: 0; }
+.info-where .when-line { font-size: 1.1rem; margin: 0 0 1rem; }
+.info-where .addr { font-size: 1.1rem; margin: 0; }
+.info-notes { margin: 0.4rem 0 0.8rem; padding-left: 1.2rem; }
+.info-where .pizza-map { height: 220px; margin: 0 0 0.8rem; }
+.faq h3 { margin: 1.4rem 0 0.3rem; }
+.faq p, .faq ul { margin: 0.3rem 0; line-height: 1.5; }
+.info-edit summary { cursor: pointer; }
+.info-edit form { margin-top: 0.8rem; }
+.info-edit textarea { width: 100%; padding: 0.55rem 0.7rem; border: 1px solid #ddcbb8; border-radius: 0.5rem; font: inherit; }
+nav.tabs button { padding-inline: 0.4rem; }

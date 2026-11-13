@@ -1,7 +1,7 @@
 import { isAdmin, logout, sessionEmail } from "../../lib/auth.js";
 import { HttpError, bad, handle, json, readJson, text } from "../../lib/http.js";
 import { buildResults } from "../../lib/results.js";
-import { guessPlace, locationFromMapsLink, parseLocation, searchPlaces } from "../../lib/places.js";
+import { geocodeAddress, guessPlace, locationFromMapsLink, parseLocation, searchPlaces } from "../../lib/places.js";
 import { currentSlice, nextSlice, parseScore, scoreSlice, skipSlice } from "../../lib/tasting.js";
 
 const PHASES = ["signup", "tasting", "closed", "revealed"];
@@ -37,6 +37,7 @@ async function route(ctx, method, path) {
   if (!ctx.user || ctx.user.status !== "approved") throw new HttpError(403, "waiting for approval");
 
   if (path === "board" && method === "GET") return json(await board(ctx));
+  if (path === "info" && method === "GET") return json(info(ctx.settings));
   if (path === "places" && method === "GET") return json({ results: await searchPlaces(ctx.env, new URL(ctx.request.url).searchParams.get("q")) });
   if (path === "pizzas" && method === "POST") return json(await addPizza(ctx, await readJson(ctx.request)), 201);
   if ((match = m(/^pizzas\/(\d+)$/)) && method === "PATCH") return json(await editPizza(ctx, +match[1], await readJson(ctx.request)));
@@ -55,6 +56,7 @@ async function route(ctx, method, path) {
   if (path === "tasting/skip" && method === "POST") {
     await readJson(ctx.request);
     requireTasting(ctx);
+    if (ctx.settings.allow_skip !== "1") throw bad("skipping is turned off");
     return json({ current: await skipSlice(ctx.env, ctx.user.id) });
   }
   if (path === "tasting/score" && method === "PUT") {
@@ -68,8 +70,10 @@ async function route(ctx, method, path) {
   }
 
   if (path === "results" && method === "GET") {
-    if (!["closed", "revealed"].includes(ctx.settings.phase)) throw new HttpError(403, "results come out after voting closes");
-    return json(await buildResults(ctx.env, { includeBringer: true }));
+    // Admins can preview any time; guests see results once voting closes.
+    const open = ["closed", "revealed"].includes(ctx.settings.phase);
+    if (!open && !ctx.admin) throw new HttpError(403, "results come out after voting closes");
+    return json({ ...(await buildResults(ctx.env, { includeBringer: true })), preview: !open });
   }
 
   if (path.startsWith("admin")) {
@@ -78,6 +82,13 @@ async function route(ctx, method, path) {
   }
 
   throw new HttpError(404, "not found");
+}
+
+// Party details live only in the settings table (never in the public
+// repo) and are only served to approved guests.
+const INFO_FIELDS = ["info_when", "info_address", "info_unit", "info_buzzer", "info_parking", "info_body", "info_lat", "info_lon"];
+function info(settings) {
+  return Object.fromEntries(INFO_FIELDS.map((k) => [k.slice(5), settings[k] ?? ""]));
 }
 
 function me(ctx) {
@@ -124,7 +135,7 @@ function requireLineupOpen(ctx) {
 async function board(ctx) {
   const [pizzas, guests] = await ctx.env.DB.batch([
     ctx.env.DB.prepare(
-      `SELECT p.id, p.restaurant, p.kind, p.category, p.champion, p.box, p.bringer_id, p.lat, p.lon, p.address,
+      `SELECT p.id, p.restaurant, p.kind, p.notes, p.category, p.champion, p.placing, p.box, p.bringer_id, p.lat, p.lon, p.address,
               p.arrived_at IS NOT NULL AS arrived, p.finished_at IS NOT NULL AS finished, u.name AS bringer
          FROM pizzas p LEFT JOIN users u ON u.id = p.bringer_id
         ORDER BY p.champion DESC, p.id`
@@ -148,14 +159,26 @@ async function board(ctx) {
   };
 }
 
-function pizzaFields(body, { partial = false } = {}) {
+function parsePlacing(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const n = Number(value);
+  if (![1, 2, 3].includes(n)) throw bad("placing must be 1st, 2nd or 3rd");
+  return n;
+}
+
+// Guests must give a pizza type in Non-platonic; Platonic is cheese by
+// definition. Champion slots and admin entries may leave it blank.
+function pizzaFields(body, { partial = false, requireKind = false, category = null } = {}) {
   const out = {};
   if (!partial || body.restaurant !== undefined) out.restaurant = text(body.restaurant, "restaurant", 60, true);
-  if (!partial || body.kind !== undefined) out.kind = text(body.kind, "type of pizza or notes", 140);
+  if (!partial || body.kind !== undefined) out.kind = text(body.kind, "pizza type", 60);
+  if (!partial || body.notes !== undefined) out.notes = text(body.notes, "notes", 140);
   if (!partial || body.category !== undefined) {
     if (!CATEGORIES.includes(body.category)) throw bad("pick a category");
     out.category = body.category;
   }
+  const cat = out.category ?? category;
+  if (requireKind && cat === "non_platonic" && (out.kind ?? body.currentKind) === "") throw bad("pizza type is required for non-platonic");
   return out;
 }
 
@@ -170,10 +193,10 @@ async function withLocation(env, f, body) {
 async function insertPizza(env, f, champion, bringerId) {
   try {
     const { id } = await env.DB.prepare(
-      `INSERT INTO pizzas (restaurant, kind, category, champion, bringer_id, lat, lon, address)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
+      `INSERT INTO pizzas (restaurant, kind, notes, category, champion, placing, bringer_id, lat, lon, address)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
     )
-      .bind(f.restaurant, f.kind, f.category, champion ? 1 : 0, bringerId, f.lat, f.lon, f.address)
+      .bind(f.restaurant, f.kind, f.notes, f.category, champion ? 1 : 0, champion ? (f.placing ?? null) : null, bringerId, f.lat, f.lon, f.address)
       .first();
     return { id };
   } catch (e) {
@@ -188,7 +211,7 @@ async function addPizza(ctx, body) {
     .bind(ctx.user.id)
     .first("n");
   if (own > 0) throw bad("you're already bringing a pizza; edit that one instead");
-  return insertPizza(ctx.env, await withLocation(ctx.env, pizzaFields(body), body), false, ctx.user.id);
+  return insertPizza(ctx.env, await withLocation(ctx.env, pizzaFields(body, { requireKind: true }), body), false, ctx.user.id);
 }
 
 async function ownPizza(ctx, id) {
@@ -202,7 +225,9 @@ async function editPizza(ctx, id, body) {
   requireLineupOpen(ctx);
   const p = await ownPizza(ctx, id);
   // Champion slots are fixed by the admin; volunteers only say what kind.
-  let f = p.champion ? pizzaFields({ kind: body.kind }, { partial: true }) : pizzaFields(body, { partial: true });
+  let f = p.champion
+    ? pizzaFields({ kind: body.kind, notes: body.notes }, { partial: true })
+    : pizzaFields({ ...body, currentKind: body.kind ?? p.kind }, { partial: true, requireKind: true, category: p.category });
   if (!p.champion && f.restaurant !== undefined && f.restaurant !== p.restaurant) f = await withLocation(ctx.env, f, body);
   await updatePizza(ctx.env, id, f);
   return { ok: true };
@@ -264,6 +289,7 @@ async function tasting(ctx) {
   return {
     phase: ctx.settings.phase,
     checkedIn: !!ctx.user.checked_in_at,
+    allowSkip: ctx.settings.allow_skip === "1",
     current: await currentSlice(ctx.env, ctx.user.id),
     scored,
     left,
@@ -314,7 +340,8 @@ async function admin(ctx, method, path) {
   if (path === "pizzas" && method === "POST") {
     const body = await readJson(ctx.request);
     const bringer = body.bringer_id ? Number(body.bringer_id) : null;
-    return json(await insertPizza(env, await withLocation(env, pizzaFields(body), body), !!body.champion, bringer), 201);
+    const fields = { ...pizzaFields(body), placing: parsePlacing(body.placing) };
+    return json(await insertPizza(env, await withLocation(env, fields, body), !!body.champion, bringer), 201);
   }
 
   if ((match = path.match(/^pizzas\/(\d+)$/)) && method === "POST") {
@@ -322,6 +349,7 @@ async function admin(ctx, method, path) {
     const body = await readJson(ctx.request);
     const f = pizzaFields(body, { partial: true });
     if (body.champion !== undefined) f.champion = body.champion ? 1 : 0;
+    if (body.placing !== undefined) f.placing = parsePlacing(body.placing);
     if (body.bringer_id !== undefined) f.bringer_id = body.bringer_id ? Number(body.bringer_id) : null;
     if (typeof body.maps_link === "string" && body.maps_link.trim()) Object.assign(f, await locationFromMapsLink(body.maps_link));
     else Object.assign(f, parseLocation(body) || {});
@@ -346,6 +374,33 @@ async function admin(ctx, method, path) {
     if (body.phase !== undefined) {
       if (!PHASES.includes(body.phase)) throw bad("bad phase");
       await env.DB.prepare(`UPDATE settings SET value = ? WHERE key = 'phase'`).bind(body.phase).run();
+    }
+    if (body.info !== undefined) {
+      const i = body.info || {};
+      const values = {
+        info_when: text(i.when, "when", 120),
+        info_address: text(i.address, "address", 120),
+        info_unit: text(i.unit, "unit", 40),
+        info_buzzer: text(i.buzzer, "buzzer", 40),
+        info_parking: text(i.parking, "parking", 200),
+        // Keep line breaks in the FAQ; text() would collapse them.
+        info_body: typeof i.body === "string" ? i.body.replace(/\r/g, "").slice(0, 5000) : "",
+      };
+      const place = values.info_address ? await geocodeAddress(values.info_address).catch(() => null) : null;
+      values.info_lat = place ? String(place.lat) : "";
+      values.info_lon = place ? String(place.lon) : "";
+      await env.DB.batch(
+        Object.entries(values).map(([k, v]) =>
+          env.DB.prepare(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(k, v)
+        )
+      );
+    }
+    if (body.allow_skip !== undefined) {
+      await env.DB.prepare(
+        `INSERT INTO settings (key, value) VALUES ('allow_skip', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`
+      )
+        .bind(body.allow_skip ? "1" : "0")
+        .run();
     }
     if (body.official_method !== undefined) {
       if (!METHODS.includes(body.official_method)) throw bad("bad method");
