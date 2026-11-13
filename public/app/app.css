@@ -8,7 +8,9 @@
 .score-picker { display: grid; gap: 0.75rem; margin: 1.2rem 0 0.8rem; }
 .score-picker input[type="range"] { width: 100%; height: 2rem; }
 .score-picker .big { font-size: 2.2rem; width: 7rem; text-align: center; margin: 0 auto; font-weight: 700; }
-.scored-list li { display: flex; align-items: center; gap: 0.6rem; }
+.scored-list li { display: grid; gap: 0.4rem; }
+.scored-list .row { gap: 0.6rem; flex-wrap: nowrap; }
+.scored-list .note-input { width: 100%; text-align: left; font-size: 0.9rem; }
 .scored-list input { width: 5.5rem; text-align: center; }
 fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 1rem; flex-wrap: wrap; }
 .phases { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.5rem; }
@@ -19,3 +21,21 @@ fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 1rem; flex-wrap
 .admin-table tr + tr td { border-top: 1px solid var(--line); }
 .admin-table select { padding: 0.25rem; }
 .guests { display: flex; flex-wrap: wrap; gap: 0.4rem; list-style: none; padding: 0; }
+.champs { margin-top: 1rem; background: #fff6d8; }
+.champ-row { gap: 0.6rem; }
+.champs .cards { gap: 0.4rem; }
+.map-link { font-size: 0.85rem; margin-left: 0.25rem; }
+.suggest { list-style: none; margin: -0.3rem 0 0; padding: 0.25rem; background: #fff; border: 1px solid #ddcbb8; border-radius: 0.5rem; display: grid; gap: 0.15rem; }
+.suggest[hidden] { display: none; }
+.suggest button { width: 100%; text-align: left; background: none; color: var(--ink); padding: 0.45rem 0.55rem; display: grid; }
+.suggest button:hover, .suggest button:focus { background: var(--cream); }
+.suggest span { color: var(--muted); font-size: 0.85rem; }
+.pizza-map { height: 320px; border-radius: 0.75rem; margin-top: 1rem; z-index: 0; }
+.pizza-map[hidden] { display: none; }
+.pin { display: grid; place-items: center; background: var(--red); border: 3px solid var(--ink); border-radius: 50%; font-size: 15px; }
+.pin.champ { background: #ffc93c; }
+.score-picker textarea { width: 100%; padding: 0.55rem 0.7rem; border: 1px solid #ddcbb8; border-radius: 0.5rem; font: inherit; resize: vertical; }
+.score-picker .hint { margin: 0; }
+.which { display: grid; gap: 0.4rem; background: var(--cream); border: 1px solid var(--line); }
+.which p { margin: 0; }
+.which .secondary { text-align: left; }

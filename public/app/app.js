@@ -1,5 +1,6 @@
 import { CATEGORY_LABELS, METHODS } from "/assets/tally.js";
 import { $, $$, ApiError, api, esc, fmt, toast } from "/assets/ui.js";
+import { askLocation, attachPlaceSearch, drawMap, locationFields } from "/app/places.js";
 
 const view = $("#view");
 const foot = $("#foot");
@@ -116,6 +117,38 @@ async function loadTab() {
   }
 }
 
+const mapsUrl = (p) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${p.restaurant} ${p.address || ""} Toronto`)}`;
+const mapLink = (p) => `<a class="map-link" href="${mapsUrl(p)}" target="_blank" rel="noopener noreferrer">Map</a>`;
+
+function championCard(board, open) {
+  const unclaimed = board.pizzas.filter((p) => p.champion && !p.bringer);
+  const mine = board.pizzas.filter((p) => p.champion && p.mine);
+  if (!open || (!unclaimed.length && !mine.length)) return "";
+  return `
+    <section class="card champs">
+      ${
+        unclaimed.length
+          ? `<h2 style="margin-top:0">Not sure what to bring?</h2>
+             <p class="hint">Last contest's top ${board.pizzas.filter((p) => p.champion).length} need someone to bring them back.</p>
+             <ul class="cards">${unclaimed
+               .map(
+                 (p) => `<li class="row champ-row">
+                   <span class="grow">🏆 <strong>${esc(p.restaurant)}</strong>${p.kind ? ` · ${esc(p.kind)}` : ""} ${mapLink(p)}</span>
+                   <button class="small" data-act="claim" data-id="${p.id}">I'll bring it</button>
+                 </li>`
+               )
+               .join("")}</ul>`
+          : ""
+      }
+      ${mine
+        .map(
+          (p) => `<p class="row champ-row"><span class="grow">You're bringing back 🏆 <strong>${esc(p.restaurant)}</strong> ${mapLink(p)}</span>
+            <button class="small secondary" data-act="unclaim" data-id="${p.id}">Unclaim</button></p>`
+        )
+        .join("")}
+    </section>`;
+}
+
 function pizzaLine(p) {
   return `${p.box ? `<span class="badge box">#${p.box}</span> ` : ""}<strong>${esc(p.restaurant)}</strong>${p.kind ? ` · ${esc(p.kind)}` : ""}`;
 }
@@ -140,15 +173,8 @@ async function renderLineup() {
                       ${pizzaLine(p)}
                       ${p.champion ? ` <span class="badge champ">🏆 returning champion</span>` : ""}
                       ${p.finished ? ` <span class="badge done">finished</span>` : p.arrived ? ` <span class="badge">on the table</span>` : ""}
-                      <p class="meta">${p.bringer ? `Brought by ${esc(p.bringer)}` : "Needs a volunteer"}</p>
+                      <p class="meta">${p.bringer ? `Brought by ${esc(p.bringer)}` : "Needs a volunteer"} · ${mapLink(p)}</p>
                     </div>
-                    ${
-                      open && p.champion && !p.bringer
-                        ? `<button class="small" data-act="claim" data-id="${p.id}">I'll bring it</button>`
-                        : open && p.champion && p.mine
-                          ? `<button class="small secondary" data-act="unclaim" data-id="${p.id}">Unclaim</button>`
-                          : ""
-                    }
                   </div>
                 </li>`
               )
@@ -160,10 +186,11 @@ async function renderLineup() {
   $("#pane").innerHTML = `
     ${
       open
-        ? `<form class="card stack" data-form="pizza" data-id="${own?.id || ""}">
+        ? `<form class="card stack" data-form="pizza" data-id="${own?.id || ""}" data-restaurant="${esc(own?.restaurant)}">
             <h2 style="margin-top:0">${own ? "Your pizza" : "What are you bringing?"}</h2>
-            <input name="restaurant" required maxlength="60" placeholder="Restaurant" value="${esc(own?.restaurant)}">
-            <input name="kind" maxlength="80" placeholder="What pizza (e.g. Margherita, Pepperoni)" value="${esc(own?.kind)}">
+            <input name="restaurant" required maxlength="60" placeholder="Restaurant (start typing to search)" value="${esc(own?.restaurant)}">
+            <input type="hidden" name="lat"><input type="hidden" name="lon"><input type="hidden" name="address">
+            <input name="kind" maxlength="140" placeholder="Type of pizza or notes (e.g. Margherita, extra crispy)" value="${esc(own?.kind)}">
             <fieldset>
               ${Object.entries(CATEGORY_LABELS)
                 .map(
@@ -179,6 +206,8 @@ async function renderLineup() {
           </form>`
         : `<p class="hint">The lineup is locked.</p>`
     }
+    ${championCard(board, open)}
+    <div id="map" class="pizza-map" hidden></div>
     ${section("platonic")}
     ${section("non_platonic")}
     <h2>Who's coming (${board.guests.length})</h2>
@@ -186,6 +215,9 @@ async function renderLineup() {
       .map((g) => `<li class="badge">${esc(g.name)}${g.checked_in ? " ✓" : ""}${g.bringing ? " 🍕" : ""}</li>`)
       .join("")}</ul>
     <p class="hint">✓ checked in · 🍕 bringing a pizza</p>`;
+  const form = $('form[data-form="pizza"]');
+  if (form) attachPlaceSearch(form);
+  drawMap($("#map"), board.pizzas).catch(() => ($("#map").hidden = true));
 }
 
 async function renderTaste() {
@@ -198,12 +230,21 @@ async function renderTaste() {
          <ul class="cards scored-list">${t.scored
            .map(
              (s) => `<li class="card">
-               <span class="hint">${s.position}.</span>
-               <span class="grow">${pizzaLine(s)}</span>
+               <div class="row">
+                 <span class="hint">${s.position}.</span>
+                 <span class="grow">${pizzaLine(s)}</span>
+                 ${
+                   editable
+                     ? `<input type="number" min="1" max="10" step="0.01" value="${s.score}" data-rescore="${s.pizza_id}" aria-label="Score">`
+                     : `<strong>${fmt(s.score, 2)}</strong>`
+                 }
+               </div>
                ${
                  editable
-                   ? `<input type="number" min="1" max="10" step="0.01" value="${s.score}" data-rescore="${s.pizza_id}" aria-label="Score">`
-                   : `<strong>${fmt(s.score, 2)}</strong>`
+                   ? `<input class="note-input" maxlength="280" placeholder="Notes" value="${esc(s.note)}" data-renote="${s.pizza_id}" aria-label="Notes">`
+                   : s.note
+                     ? `<p class="meta">“${esc(s.note)}”</p>`
+                     : ""
                }
              </li>`
            )
@@ -236,6 +277,8 @@ async function renderTaste() {
         <div class="score-picker">
           <input type="range" min="1" max="10" step="0.1" value="5.5" data-sync="range" aria-label="Score slider">
           <input type="number" class="big" name="score" min="1" max="10" step="0.01" required placeholder="–" data-sync="number" aria-label="Score">
+          <textarea name="note" maxlength="280" rows="2" placeholder="Notes (optional): crust, sauce, would you go back?"></textarea>
+          <p class="hint">Scores and notes are shown with your name after the party.</p>
         </div>
         <div class="stack">
           <button>Save score, next slice</button>
@@ -334,7 +377,9 @@ async function renderAdmin() {
           (p) => `<tr>
             <td>${p.box ? `<span class="badge box">#${p.box}</span>` : ""}</td>
             <td><strong>${esc(p.restaurant)}</strong>${p.kind ? ` · ${esc(p.kind)}` : ""}<br>
-              <span class="hint">${CATEGORY_LABELS[p.category]}${p.champion ? " · 🏆 champion" : ""} · ${p.scored} scores</span></td>
+              <span class="hint">${CATEGORY_LABELS[p.category]}${p.champion ? " · 🏆 champion" : ""} · ${p.scored} scores</span><br>
+              <span class="hint">${p.lat != null ? `📍 ${esc(p.address || "on the map")}` : "Not on the map"}</span>
+              <button class="small link" data-fix-location="${p.id}" data-name="${esc(p.restaurant)}">${p.lat != null ? "Move pin" : "Add pin"}</button></td>
             <td>${bringerSelect(p)}</td>
             <td class="row">
               <button class="small ${p.arrived_at ? "on" : "secondary"}" data-pizza="${p.id}" data-field="arrived" data-value="${!p.arrived_at}">${p.arrived_at ? "On table" : "Arrived"}</button>
@@ -347,9 +392,11 @@ async function renderAdmin() {
     </table></div>
 
     <form class="card stack" data-form="admin-pizza" style="margin-top:1rem">
-      <h3>Add a pizza or champion slot</h3>
-      <input name="restaurant" required maxlength="60" placeholder="Restaurant">
-      <input name="kind" maxlength="80" placeholder="What pizza">
+      <h3>Add a pizza</h3>
+      <p class="hint">Add as many as you like, for anyone or for nobody yet. Tick "Returning champion" for a champion slot.</p>
+      <input name="restaurant" required maxlength="60" placeholder="Restaurant (start typing to search)">
+      <input type="hidden" name="lat"><input type="hidden" name="lon"><input type="hidden" name="address">
+      <input name="kind" maxlength="140" placeholder="Type of pizza or notes (e.g. Margherita · 1st last time)">
       <fieldset>
         ${Object.entries(CATEGORY_LABELS).map(([k, l]) => `<label><input type="radio" name="category" value="${k}" required> ${l}</label>`).join("")}
         <label><input type="checkbox" name="champion"> Returning champion</label>
@@ -359,6 +406,7 @@ async function renderAdmin() {
         .join("")}</select>
       <button>Add</button>
     </form>`;
+  attachPlaceSearch($('form[data-form="admin-pizza"]'));
 }
 
 // ---------- events ----------
@@ -366,8 +414,15 @@ async function renderAdmin() {
 view.addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
-  const data = Object.fromEntries(new FormData(form));
+  let data = Object.fromEntries(new FormData(form));
   const button = $("button:not([type])", form) || $("button", form);
+  const picksPlace = ["pizza", "admin-pizza"].includes(form.dataset.form);
+  const renamed = form.dataset.form === "pizza" && form.dataset.id ? data.restaurant !== form.dataset.restaurant : true;
+  if (picksPlace && renamed && !data.lat && data.restaurant.trim()) {
+    if (button) button.disabled = true;
+    const place = await askLocation(form, data.restaurant.trim());
+    if (place) data = { ...data, restaurant: place.name, lat: place.lat, lon: place.lon, address: place.address };
+  }
   if (button) button.disabled = true;
   try {
     switch (form.dataset.form) {
@@ -393,18 +448,18 @@ view.addEventListener("submit", async (e) => {
         await api("POST", "/api/me", { name: data.name });
         return init();
       case "pizza":
-        if (form.dataset.id) await api("PATCH", `/api/pizzas/${form.dataset.id}`, data);
-        else await api("POST", "/api/pizzas", data);
+        if (form.dataset.id) await api("PATCH", `/api/pizzas/${form.dataset.id}`, locationFields(data));
+        else await api("POST", "/api/pizzas", locationFields(data));
         toast("Saved");
         return loadTab();
       case "score": {
         const pizzaId = Number(form.dataset.id);
-        await api("PUT", "/api/tasting/score", { pizza_id: pizzaId, score: data.score });
+        await api("PUT", "/api/tasting/score", { pizza_id: pizzaId, score: data.score, note: data.note || "" });
         await api("POST", "/api/tasting/next");
         return loadTab();
       }
       case "admin-pizza":
-        await api("POST", "/api/admin/pizzas", { ...data, champion: data.champion === "on", bringer_id: data.bringer_id || null });
+        await api("POST", "/api/admin/pizzas", { ...locationFields(data), champion: data.champion === "on", bringer_id: data.bringer_id || null });
         toast("Added");
         return loadTab();
     }
@@ -447,6 +502,11 @@ view.addEventListener("click", async (e) => {
       await api("POST", `/api/admin/users/${d.checkin}`, { checked_in: d.value === "true" });
     } else if (d.pizza) {
       await api("POST", `/api/admin/pizzas/${d.pizza}`, { [d.field]: d.value === "true" });
+    } else if (d.fixLocation) {
+      const link = prompt(`Paste a Google Maps link for ${d.name}:`);
+      if (!link) return;
+      await api("POST", `/api/admin/pizzas/${d.fixLocation}`, { maps_link: link });
+      toast("Pin updated");
     } else if (d.deletePizza) {
       if (!confirm("Delete this pizza?")) return;
       await api("DELETE", `/api/admin/pizzas/${d.deletePizza}`);
@@ -468,7 +528,10 @@ view.addEventListener("input", (e) => {
 view.addEventListener("change", async (e) => {
   const el = e.target;
   try {
-    if (el.dataset.rescore) {
+    if (el.dataset.renote) {
+      await api("PUT", "/api/tasting/score", { pizza_id: Number(el.dataset.renote), note: el.value });
+      toast("Note saved");
+    } else if (el.dataset.rescore) {
       await api("PUT", "/api/tasting/score", { pizza_id: Number(el.dataset.rescore), score: el.value });
       toast("Score updated");
     } else if (el.dataset.bringer) {
