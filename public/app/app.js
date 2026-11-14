@@ -441,7 +441,7 @@ async function renderAdmin() {
         <label class="field">Unit<input name="unit" maxlength="40" value="${esc(a.settings.info_unit)}"></label>
         <label class="field">Buzzer code<input name="buzzer" maxlength="40" value="${esc(a.settings.info_buzzer)}"></label>
         <label class="field">Parking<input name="parking" maxlength="200" value="${esc(a.settings.info_parking)}"></label>
-        <label class="field">FAQ <span class="hint">"## " starts a heading, "- " a bullet, **bold**</span>
+        <label class="field">More FAQ <span class="hint">(added after the built-in questions) "## " starts a heading, "- " a bullet, **bold**</span>
           <textarea name="body" rows="14" maxlength="5000">${esc(a.settings.info_body)}</textarea></label>
         <button>Save info</button>
       </form>
@@ -477,7 +477,8 @@ async function renderAdmin() {
             <td>${u.scored}</td>
             <td>${
               u.status === "rejected"
-                ? `<button class="small secondary" data-user="${u.id}" data-status="approved">Approve</button>`
+                ? `<button class="small secondary" data-user="${u.id}" data-status="approved">Approve</button>
+                   <button class="small link" data-delete-user="${u.id}" data-name="${esc(u.name)}">Delete</button>`
                 : `<button class="small link" data-user="${u.id}" data-status="rejected">Remove</button>`
             }</td>
           </tr>`
@@ -632,6 +633,9 @@ view.addEventListener("click", async (e) => {
       return renderMain();
     } else if (d.user) {
       await api("POST", `/api/admin/users/${d.user}`, { status: d.status });
+    } else if (d.deleteUser) {
+      if (!confirm(`Delete ${d.name} for good?`)) return;
+      await api("DELETE", `/api/admin/users/${d.deleteUser}`);
     } else if (d.checkin) {
       await api("POST", `/api/admin/users/${d.checkin}`, { checked_in: d.value === "true" });
     } else if (d.pizza) {

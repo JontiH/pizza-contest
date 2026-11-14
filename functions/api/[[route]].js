@@ -1,5 +1,6 @@
-import { isAdmin, logout, sessionEmail } from "../../lib/auth.js";
+import { isAdmin, logout, notifyAdmins, notifyApproved, sessionEmail } from "../../lib/auth.js";
 import { HttpError, bad, handle, json, readJson, text } from "../../lib/http.js";
+import { FAQ } from "../../lib/faq.js";
 import { buildResults } from "../../lib/results.js";
 import { geocodeAddress, guessPlace, locationFromMapsLink, parseLocation, searchPlaces } from "../../lib/places.js";
 import { currentSlice, nextSlice, parseScore, scoreSlice, skipSlice } from "../../lib/tasting.js";
@@ -85,10 +86,13 @@ async function route(ctx, method, path) {
 }
 
 // Party details live only in the settings table (never in the public
-// repo) and are only served to approved guests.
+// repo) and are only served to approved guests. The FAQ is the repo's
+// shared text plus whatever the admin added in the settings table.
 const INFO_FIELDS = ["info_when", "info_address", "info_unit", "info_buzzer", "info_parking", "info_body", "info_lat", "info_lon"];
 function info(settings) {
-  return Object.fromEntries(INFO_FIELDS.map((k) => [k.slice(5), settings[k] ?? ""]));
+  const out = Object.fromEntries(INFO_FIELDS.map((k) => [k.slice(5), settings[k] ?? ""]));
+  out.body = [FAQ, out.body.trim()].filter(Boolean).join("\n\n");
+  return out;
 }
 
 function me(ctx) {
@@ -115,6 +119,7 @@ async function register(ctx, body) {
       await ctx.env.DB.prepare(`INSERT INTO users (email, name, status) VALUES (?, ?, ?)`)
         .bind(ctx.email, name, ctx.admin ? "approved" : "pending")
         .run();
+      if (!ctx.admin) await notifyAdmins(ctx.env, ctx.request, name, ctx.email);
     }
   } catch (e) {
     if (String(e.message).includes("UNIQUE")) throw new HttpError(409, "someone already has that name");
@@ -325,7 +330,11 @@ async function admin(ctx, method, path) {
     const body = await readJson(ctx.request);
     if (body.status !== undefined) {
       if (!["pending", "approved", "rejected"].includes(body.status)) throw bad("bad status");
+      const before = await env.DB.prepare(`SELECT name, email, status FROM users WHERE id = ?`).bind(id).first();
       await env.DB.prepare(`UPDATE users SET status = ? WHERE id = ?`).bind(body.status, id).run();
+      if (before && before.status !== "approved" && body.status === "approved") {
+        await notifyApproved(env, ctx.request, before.name, before.email);
+      }
     }
     if (body.checked_in === true) {
       await env.DB.prepare(`UPDATE users SET checked_in_at = COALESCE(checked_in_at, datetime('now')) WHERE id = ?`).bind(id).run();
@@ -334,6 +343,23 @@ async function admin(ctx, method, path) {
     } else if (body.checked_in === false) {
       await env.DB.prepare(`UPDATE users SET checked_in_at = NULL WHERE id = ?`).bind(id).run();
     }
+    return json({ ok: true });
+  }
+
+  if ((match = path.match(/^users\/(\d+)$/)) && method === "DELETE") {
+    const id = +match[1];
+    const user = await env.DB.prepare(`SELECT email, status FROM users WHERE id = ?`).bind(id).first();
+    if (!user) throw bad("no such user");
+    if (user.status !== "rejected") throw bad("reject them first");
+    const used = await env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM pizzas WHERE bringer_id = ?1) + (SELECT COUNT(*) FROM tastings WHERE user_id = ?1) AS n`
+    ).bind(id).first("n");
+    if (used) throw bad("they have pizzas or scores; move the pizzas to someone else first");
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM sessions WHERE email = ?`).bind(user.email),
+      env.DB.prepare(`DELETE FROM login_codes WHERE email = ?`).bind(user.email),
+      env.DB.prepare(`DELETE FROM users WHERE id = ?`).bind(id),
+    ]);
     return json({ ok: true });
   }
 
