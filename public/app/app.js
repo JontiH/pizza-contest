@@ -1,5 +1,6 @@
 import { CATEGORY_LABELS, METHODS } from "/assets/tally.js";
 import { $, $$, ApiError, api, esc, fmt, medal, toast } from "/assets/ui.js";
+import { newSandbox, sandboxNext, sandboxScore, sandboxSkip, sandboxTasting } from "/app/sandbox.js";
 import { askLocation, attachPlaceSearch, drawMap, locationFields } from "/app/places.js";
 
 const view = $("#view");
@@ -7,6 +8,8 @@ const foot = $("#foot");
 let me = null;
 let tab = location.hash.slice(1) || "lineup";
 let loginEmail = "";
+let sandbox = null;
+let scoresOpen = false;
 
 const PHASES = [
   { key: "signup", label: "Sign-up", blurb: "People add pizzas. No tasting yet." },
@@ -87,7 +90,7 @@ function renderMain() {
   const tabs = [
     ["lineup", "Lineup", true],
     ["info", "Info", true],
-    ["vote", "Vote", me.phase !== "signup"],
+    ["vote", "Vote", me.phase !== "signup" || !!sandbox],
     ["results", "Results", ["closed", "revealed"].includes(me.phase)],
     ...(me.admin ? [["admin", "Admin", true]] : []),
   ];
@@ -216,7 +219,7 @@ function lineupTable(board, cat, open) {
             <td>
               <strong>${esc(p.restaurant)}</strong> ${champBadge(p)}
               ${p.box ? `<span class="badge box">#${p.box}</span>` : ""}
-              ${p.finished ? `<span class="badge done">finished</span>` : p.arrived ? `<span class="badge">on the table</span>` : ""}
+              ${p.finished ? `<span class="badge done">out</span>` : p.arrived ? `<span class="badge">on the table</span>` : ""}
               <br>${mapLink(p)}
             </td>
             <td><strong>${pizzaName(p)}</strong>${p.notes ? `<br><span class="hint">${esc(p.notes)}</span>` : ""}</td>
@@ -323,8 +326,9 @@ async function renderInfo() {
 }
 
 async function renderTaste() {
-  const t = await api("GET", "/api/tasting");
-  me.phase = t.phase;
+  let t = await api("GET", "/api/tasting");
+  if (sandbox) t = sandboxTasting(sandbox, t.allowSkip);
+  else me.phase = t.phase;
   const pane = $("#pane");
   const scoredList = (editable) =>
     t.scored.length
@@ -337,7 +341,7 @@ async function renderTaste() {
                  <span class="grow">${pizzaLine(s)}</span>
                  ${
                    editable
-                     ? `<input type="number" min="1" max="10" step="0.01" value="${s.score}" data-rescore="${s.pizza_id}" aria-label="Score">`
+                     ? `<input type="number" min="0" max="10" step="0.01" value="${s.score}" data-rescore="${s.pizza_id}" aria-label="Score">`
                      : `<strong>${fmt(s.score, 2)}</strong>`
                  }
                </div>
@@ -351,6 +355,25 @@ async function renderTaste() {
              </li>`
            )
            .join("")}</ul>`
+      : "";
+
+  const scoresMenu = () =>
+    t.scored.length
+      ? `<div class="scores-menu">
+          <button class="secondary" data-act="toggle-scores" aria-expanded="${scoresOpen}">☰ Your scores (${t.scored.length})</button>
+          <ul class="cards scored-list" ${scoresOpen ? "" : "hidden"}>${[...t.scored]
+            .reverse()
+            .map(
+              (s) => `<li class="card"><details>
+                <summary><span class="hint">${s.position}.</span> ${pizzaLine(s)} <strong class="s-score">${fmt(s.score, 2)}</strong></summary>
+                <div class="stack">
+                  <input type="number" min="0" max="10" step="0.01" value="${s.score}" data-rescore="${s.pizza_id}" aria-label="Score">
+                  <input class="note-input" maxlength="280" placeholder="Notes" value="${esc(s.note)}" data-renote="${s.pizza_id}" aria-label="Notes">
+                </div>
+              </details></li>`
+            )
+            .join("")}</ul>
+        </div>`
       : "";
 
   if (t.phase === "signup") {
@@ -377,13 +400,16 @@ async function renderTaste() {
         <div class="rest">${esc(c.restaurant)}</div>
         <div class="hint">${esc(c.kind)}${c.kind ? " · " : ""}${CATEGORY_LABELS[c.category]}</div>
         <div class="score-picker">
-          <input type="range" min="1" max="10" step="0.1" value="5.5" data-sync="range" aria-label="Score slider">
-          <input type="number" class="big" name="score" min="1" max="10" step="0.01" required placeholder="–" data-sync="number" aria-label="Score">
+          <input type="range" min="0" max="10" step="0.1" value="5" data-sync="range" aria-label="Score slider">
+          <input type="number" class="big" name="score" min="0" max="10" step="0.01" required placeholder="–" data-sync="number" aria-label="Score">
           <textarea name="note" maxlength="280" rows="2" placeholder="Notes (optional)"></textarea>
         </div>
-        <div class="stack">
-          <button>Save score, next slice</button>
-          ${t.allowSkip ? `<button type="button" class="secondary" data-act="skip">Skip this pizza for now</button>` : ""}
+        <div class="actions">
+          <div class="stack">
+            <button>Save score, next slice</button>
+            ${t.allowSkip ? `<button type="button" class="secondary" data-act="skip">Skip this pizza for now</button>` : ""}
+          </div>
+          <div class="up-next">${upNextText(t)}</div>
         </div>
       </form>`;
   } else if (t.left > 0) {
@@ -392,7 +418,28 @@ async function renderTaste() {
     main = `<div class="card slice-card"><h2 style="margin-top:0">You've tried everything on the table</h2><p class="hint">More pizzas may still arrive. This checks automatically.</p><button class="secondary" data-act="refresh">Check now</button></div>`;
     pollTimer = setTimeout(loadTab, 20000);
   }
-  pane.innerHTML = main + scoredList(true);
+  pane.innerHTML = sandboxBanner() + scoresMenu() + main;
+  if (t.current && !sandbox) pollTimer = setTimeout(() => refreshUpNext(t.current.pizza_id), 30000);
+}
+
+const sandboxBanner = () =>
+  sandbox
+    ? `<div class="card sandbox-banner row"><span class="grow"><strong>Test mode.</strong> Fake pizzas, nothing is saved. Reloading also exits.</span><button class="small secondary" data-act="exit-sandbox">Exit</button></div>`
+    : "";
+
+const upNextText = (t) => (t.next ? `<span>Up next:</span><strong>${esc(t.next.restaurant)}</strong>` : "");
+
+// Only the up-next line is redrawn, so a half-typed score survives. It
+// changes when the host marks the queued pizza out or a new pizza arrives.
+async function refreshUpNext(pizzaId) {
+  try {
+    const t = await api("GET", "/api/tasting");
+    if (t.current?.pizza_id !== pizzaId) return loadTab();
+    $(".up-next").innerHTML = upNextText(t);
+    pollTimer = setTimeout(() => refreshUpNext(pizzaId), 30000);
+  } catch {
+    pollTimer = setTimeout(() => refreshUpNext(pizzaId), 30000);
+  }
 }
 
 function renderResultsLinks() {
@@ -431,7 +478,7 @@ async function renderAdmin() {
     <p class="row">
       <label><input type="checkbox" data-act-change="allow-skip" ${a.settings.allow_skip === "1" ? "checked" : ""}> Let voters skip a pizza for now</label>
     </p>
-    <p class="row"><a href="/results/">Preview results (admin only)</a></p>
+    <p class="row"><a href="/results/">Preview results (admin only)</a> · <button class="small secondary" data-act="start-sandbox">Try vote mode (test)</button></p>
 
     <details class="card info-edit" ${a.settings.info_address ? "" : "open"}>
       <summary><strong>Edit info</strong> <span class="hint">(the Info tab, approved guests only)</span></summary>
@@ -501,7 +548,7 @@ async function renderAdmin() {
             <td>${bringerSelect(p)}</td>
             <td class="row">
               <button class="small ${p.arrived_at ? "on" : "secondary"}" data-pizza="${p.id}" data-field="arrived" data-value="${!p.arrived_at}">${p.arrived_at ? "On table" : "Arrived"}</button>
-              ${p.arrived_at ? `<button class="small ${p.finished_at ? "on" : "secondary"}" data-pizza="${p.id}" data-field="finished" data-value="${!p.finished_at}">${p.finished_at ? "Finished" : "Finish"}</button>` : ""}
+              ${p.arrived_at ? `<button class="small ${p.finished_at ? "on" : "secondary"}" data-pizza="${p.id}" data-field="finished" data-value="${!p.finished_at}">${p.finished_at ? "Out of pizza" : "Mark out"}</button>` : ""}
             </td>
             <td>${p.scored ? "" : `<button class="small link" data-delete-pizza="${p.id}">Delete</button>`}</td>
           </tr>`
@@ -584,6 +631,10 @@ view.addEventListener("submit", async (e) => {
         return loadTab();
       case "score": {
         const pizzaId = Number(form.dataset.id);
+        if (sandbox) {
+          sandboxScore(sandbox, pizzaId, data.score, data.note);
+          return loadTab();
+        }
         await api("PUT", "/api/tasting/score", { pizza_id: pizzaId, score: data.score, note: data.note || "" });
         await api("POST", "/api/tasting/next");
         return loadTab();
@@ -621,9 +672,26 @@ view.addEventListener("click", async (e) => {
     else if (d.act === "remove-pizza") {
       if (!confirm("Remove your pizza from the lineup?")) return;
       await api("DELETE", `/api/pizzas/${d.id}`);
-    } else if (d.act === "next") await api("POST", "/api/tasting/next");
-    else if (d.act === "skip") await api("POST", "/api/tasting/skip");
-    else if (d.act === "refresh") {
+    } else if (d.act === "next") {
+      if (sandbox) sandboxNext(sandbox);
+      else await api("POST", "/api/tasting/next");
+    } else if (d.act === "skip") {
+      if (sandbox) sandboxSkip(sandbox);
+      else await api("POST", "/api/tasting/skip");
+    } else if (d.act === "toggle-scores") {
+      scoresOpen = !scoresOpen;
+      el.setAttribute("aria-expanded", scoresOpen);
+      $(".scored-list", el.parentElement).hidden = !scoresOpen;
+      return;
+    } else if (d.act === "start-sandbox") {
+      sandbox = newSandbox();
+      tab = "vote";
+      return renderMain();
+    } else if (d.act === "exit-sandbox") {
+      sandbox = null;
+      tab = "admin";
+      return renderMain();
+    } else if (d.act === "refresh") {
       /* reload below */
     } else if (d.phase) {
       const label = PHASES.find((p) => p.key === d.phase).label;
@@ -671,11 +739,15 @@ view.addEventListener("input", (e) => {
 view.addEventListener("change", async (e) => {
   const el = e.target;
   try {
-    if (el.dataset.renote) {
+    if (sandbox && (el.dataset.renote || el.dataset.rescore)) {
+      sandboxScore(sandbox, Number(el.dataset.renote || el.dataset.rescore), el.dataset.rescore ? el.value : undefined, el.dataset.renote ? el.value : undefined);
+      if (el.dataset.rescore) el.closest("details").querySelector(".s-score").textContent = fmt(Number(el.value), 2);
+    } else if (el.dataset.renote) {
       await api("PUT", "/api/tasting/score", { pizza_id: Number(el.dataset.renote), note: el.value });
       toast("Note saved");
     } else if (el.dataset.rescore) {
       await api("PUT", "/api/tasting/score", { pizza_id: Number(el.dataset.rescore), score: el.value });
+      el.closest("details").querySelector(".s-score").textContent = fmt(Number(el.value), 2);
       toast("Score updated");
     } else if (el.dataset.bringer) {
       await api("POST", `/api/admin/pizzas/${el.dataset.bringer}`, { bringer_id: el.value || null });
