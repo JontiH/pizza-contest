@@ -7,7 +7,7 @@ import { currentSlice, fillQueue, nextSlice, parseScore, scoreSlice, skipSlice, 
 
 const PHASES = ["signup", "tasting", "closed", "revealed"];
 const CATEGORIES = ["platonic", "non_platonic"];
-const METHODS = ["", "average", "firsts", "irv", "stv", "schulze", "borda", "adjusted"];
+const METHODS = ["", "average", "median", "firsts", "irv", "stv", "schulze", "borda", "adjusted"];
 
 // Every /api route needs a logged-in session. Routes below this check can
 // assume ctx.email is a verified address.
@@ -65,16 +65,18 @@ async function route(ctx, method, path) {
     if (ctx.settings.phase !== "tasting") throw bad("scoring is closed");
     const score = body.score === undefined ? undefined : parseScore(body.score);
     const note = body.note === undefined ? undefined : text(body.note, "note", 280);
-    if (score === undefined && note === undefined) throw bad("send a score or a note");
-    await scoreSlice(ctx.env, ctx.user.id, Number(body.pizza_id), score, note);
+    const notePublic = typeof body.note_public === "boolean" ? body.note_public : undefined;
+    if (score === undefined && note === undefined && notePublic === undefined) throw bad("send a score or a note");
+    await scoreSlice(ctx.env, ctx.user.id, Number(body.pizza_id), score, note, notePublic);
     return json({ ok: true });
   }
 
   if (path === "results" && method === "GET") {
-    // Admins can preview any time; guests see results once voting closes.
-    const open = ["closed", "revealed"].includes(ctx.settings.phase);
+    // Admins can preview any time; guests see results once voting closes,
+    // or during tasting when the admin turns on live results.
+    const open = ["closed", "revealed"].includes(ctx.settings.phase) || (ctx.settings.phase === "tasting" && ctx.settings.live_results === "1");
     if (!open && !ctx.admin) throw new HttpError(403, "results come out after voting closes");
-    return json({ ...(await buildResults(ctx.env, { includeBringer: true })), preview: !open });
+    return json({ ...(await buildResults(ctx.env, { includeBringer: true, viewerId: ctx.user?.id })), preview: !open, admin: ctx.admin });
   }
 
   if (path.startsWith("admin")) {
@@ -106,6 +108,7 @@ function me(ctx) {
     admin: ctx.admin,
     phase: settings.phase,
     officialMethod: settings.official_method,
+    liveResults: settings.live_results === "1",
   };
 }
 
@@ -280,7 +283,7 @@ async function tasting(ctx) {
   const open = ctx.settings.phase === "tasting" && !!ctx.user.checked_in_at;
   if (open) await fillQueue(ctx.env, ctx.user.id);
   const { results: scored } = await ctx.env.DB.prepare(
-    `SELECT t.pizza_id, t.position, t.score, t.note, p.box, p.restaurant, p.kind, p.category
+    `SELECT t.pizza_id, t.position, t.score, t.note, t.note_public, p.box, p.restaurant, p.kind, p.category
        FROM tastings t JOIN pizzas p ON p.id = t.pizza_id
       WHERE t.user_id = ? AND t.score IS NOT NULL ORDER BY t.position`
   )
@@ -435,6 +438,13 @@ async function admin(ctx, method, path) {
           env.DB.prepare(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(k, v)
         )
       );
+    }
+    if (body.live_results !== undefined) {
+      await env.DB.prepare(
+        `INSERT INTO settings (key, value) VALUES ('live_results', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`
+      )
+        .bind(body.live_results ? "1" : "0")
+        .run();
     }
     if (body.allow_skip !== undefined) {
       await env.DB.prepare(

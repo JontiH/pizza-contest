@@ -3,13 +3,12 @@
 // A voter's ranking is implied by their scores; equal scores are ties.
 
 export const METHODS = [
-  { key: "average", label: "Average score", blurb: "Mean of everyone's scores." },
-  { key: "firsts", label: "Most firsts", blurb: "Whose pizza was each person's favourite. Ties split the point." },
-  { key: "irv", label: "Instant runoff", blurb: "Last place is knocked out each round and those votes move to each person's next favourite." },
-  { key: "stv", label: "STV podium", blurb: "Single transferable vote electing 3. Votes beyond what a winner needs carry on to the next choice." },
-  { key: "schulze", label: "Head-to-head", blurb: "Compares every pair of pizzas one on one (Schulze method, which also settles rock-paper-scissors loops)." },
-  { key: "borda", label: "Borda", blurb: "Points for every pizza you placed below it, scaled so tasting fewer pizzas doesn't count against you." },
-  { key: "adjusted", label: "Fullness-adjusted", blurb: "Average after removing the effect of slice order and of harsh or generous scorers." },
+  { key: "average", catch: "Catch: one person's 0 can drag a pizza down a lot.", used: "Used for: star ratings on review sites.", short: "Avg", label: "Average score", blurb: "Everyone's scores added up and divided by how many people tried it." },
+  { key: "median", catch: "Catch: with only a few scores, one person can still swing it.", used: "Used for: house prices and incomes in the news.", short: "Median", label: "Median score", blurb: "The middle score once everyone's scores are lined up. A single 0 or 10 barely moves it." },
+  { key: "firsts", catch: "Catch: only your favourite counts. Second place gets nothing.", used: "Used in: Canada, the UK and the US (first past the post).", short: "Firsts", label: "Most firsts", blurb: "How many people scored it their favourite. If someone's favourite is a tie, their point is split." },
+  { key: "stv", catch: "Catch: it only picks 3. Everything else goes unranked.", used: "Used in: Ireland, Malta and the Australian Senate.", short: "Place", label: "STV podium", blurb: "Picks a top 3 in rounds. Once a pizza has enough votes to win, its extra votes go to those voters' next favourites. When nobody wins a round, the weakest pizza is dropped. Only the top 3 get a rank." },
+  { key: "borda", catch: "Catch: a 9 against an 8.8 counts the same as a 9 against a 2.", used: "Used in: Nauru's parliament, and it's how Eurovision points work.", short: "Beat", label: "Borda", blurb: "A point for every pizza you scored lower than this one, scaled so tasting fewer pizzas doesn't count against you." },
+  { key: "adjusted", catch: "Catch: it's a model, so you can't check it by hand.", used: "Used in: no election. It's the fix a statistician would make.", short: "Adj. avg", label: "Fullness-adjusted", blurb: "The average, corrected for slice order (later slices tend to score lower) and for harsh or generous scorers." },
 ];
 
 export const CATEGORY_LABELS = { platonic: "Cheese", non_platonic: "Not cheese" };
@@ -28,9 +27,10 @@ function sd(xs) {
   return Math.sqrt(sum(xs.map((x) => (x - m) ** 2)) / (xs.length - 1));
 }
 
-// ballots: Map voterId -> Map pizzaId -> score, limited to one category.
+// ballots: Map voterId -> Map pizzaId -> score, limited to one category (or
+// every pizza when category is null).
 export function ballotsFor(data, category) {
-  const ids = new Set(data.pizzas.filter((p) => p.category === category).map((p) => p.id));
+  const ids = new Set(data.pizzas.filter((p) => category == null || p.category === category).map((p) => p.id));
   const ballots = new Map();
   for (const { v, p, s } of data.scores) {
     if (!ids.has(p)) continue;
@@ -285,6 +285,8 @@ export function rank(method, ids, ballots, st, data) {
   switch (method) {
     case "average":
       return rankByValue(ids, new Map(ids.map((id) => [id, st.get(id).mean])), st);
+    case "median":
+      return rankByValue(ids, new Map(ids.map((id) => [id, st.get(id).median])), st);
     case "firsts":
       return rankByValue(ids, firsts(ids, ballots), st);
     case "irv":
@@ -318,6 +320,7 @@ export function analyse(data, category) {
     stats: st,
     rankings: {
       average: rank("average", ids, ballots, st, data),
+      median: rank("median", ids, ballots, st, data),
       firsts: rankByValue(ids, f, st),
       irv: irvResult.ranking,
       stv: stvResult.ranking,
@@ -384,6 +387,7 @@ export function person(data, voterId) {
   }
   const me = byVoter.get(voterId) || new Map();
   let twin = null;
+  let nemesis = null;
   for (const [v, theirs] of byVoter) {
     if (v === voterId) continue;
     const shared = [...me.keys()].filter((p) => theirs.has(p));
@@ -391,13 +395,16 @@ export function person(data, voterId) {
       shared.map((p) => me.get(p)),
       shared.map((p) => theirs.get(p))
     );
-    if (Number.isFinite(r) && (!twin || r > twin.r)) twin = { v, r, shared: shared.length };
+    if (!Number.isFinite(r) || shared.length < 3) continue;
+    if (!twin || r > twin.r) twin = { v, r, shared: shared.length };
+    if (!nemesis || r < nemesis.r) nemesis = { v, r, shared: shared.length };
   }
   return {
     ranking: [...mine].sort((x, y) => y.s - x.s),
     agreement,
     hotTakes,
     twin,
+    nemesis: nemesis && nemesis.v !== twin?.v && nemesis.r < 0 ? nemesis : null,
   };
 }
 

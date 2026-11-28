@@ -91,7 +91,7 @@ function renderMain() {
     ["lineup", "Lineup", true],
     ["info", "Info", true],
     ["vote", "Vote", me.phase !== "signup" || !!sandbox],
-    ["results", "Results", ["closed", "revealed"].includes(me.phase) || !!sandbox],
+    ["results", "Results", ["closed", "revealed"].includes(me.phase) || (me.phase === "tasting" && me.liveResults) || !!sandbox],
     ...(me.admin ? [["admin", "Admin", true]] : []),
   ];
   if (!tabs.some(([k, , on]) => k === tab && on)) tab = "lineup";
@@ -369,6 +369,7 @@ async function renderTaste() {
                 <div class="stack">
                   <input type="number" min="0" max="10" step="0.01" value="${s.score}" data-rescore="${s.pizza_id}" aria-label="Score">
                   <input class="note-input" maxlength="280" placeholder="Notes" value="${esc(s.note)}" data-renote="${s.pizza_id}" aria-label="Notes">
+                  <label class="note-public"><input type="checkbox" data-renotepublic="${s.pizza_id}" ${s.note_public === 0 ? "" : "checked"}> Show my note in the results</label>
                 </div>
               </details></li>`
             )
@@ -402,6 +403,7 @@ async function renderTaste() {
         <div class="score-picker">
           <input type="range" min="0" max="10" step="0.1" value="5" data-sync="range" aria-label="Score slider">
           <input type="number" class="big" name="score" min="0" max="10" step="0.01" required placeholder="–" data-sync="number" aria-label="Score">
+          <label class="note-public"><input type="checkbox" name="note_public" checked> Show my note in the results</label>
           <textarea name="note" maxlength="280" rows="2" placeholder="Notes (optional)"></textarea>
         </div>
         <div class="actions">
@@ -478,6 +480,9 @@ async function renderAdmin() {
     </div>
     <p class="row">
       <label><input type="checkbox" data-act-change="allow-skip" ${a.settings.allow_skip === "1" ? "checked" : ""}> Let voters skip a pizza for now</label>
+    </p>
+    <p class="row">
+      <label><input type="checkbox" data-act-change="live-results" ${a.settings.live_results === "1" ? "checked" : ""}> Live results: guests can see results while tasting is open</label>
     </p>
     <p class="row"><a href="/results/">Preview results (admin only)</a> · <button class="small secondary" data-act="start-sandbox">Try vote mode (test)</button> · <a href="/results/?test">Try results (test)</a></p>
 
@@ -634,10 +639,10 @@ view.addEventListener("submit", async (e) => {
       case "score": {
         const pizzaId = Number(form.dataset.id);
         if (sandbox) {
-          sandboxScore(sandbox, pizzaId, data.score, data.note);
+          sandboxScore(sandbox, pizzaId, data.score, data.note, data.note_public === "on");
           return loadTab();
         }
-        await api("PUT", "/api/tasting/score", { pizza_id: pizzaId, score: data.score, note: data.note || "" });
+        await api("PUT", "/api/tasting/score", { pizza_id: pizzaId, score: data.score, note: data.note || "", note_public: data.note_public === "on" });
         await api("POST", "/api/tasting/next");
         return loadTab();
       }
@@ -687,6 +692,7 @@ view.addEventListener("click", async (e) => {
       return;
     } else if (d.act === "start-sandbox") {
       sandbox = newSandbox((await api("GET", "/api/board")).pizzas);
+      sessionStorage.removeItem("sandboxScores");
       tab = "vote";
       return renderMain();
     } else if (d.act === "exit-sandbox") {
@@ -743,7 +749,12 @@ view.addEventListener("input", (e) => {
 view.addEventListener("change", async (e) => {
   const el = e.target;
   try {
-    if (sandbox && (el.dataset.renote || el.dataset.rescore)) {
+    if (sandbox && el.dataset.renotepublic) {
+      sandboxScore(sandbox, Number(el.dataset.renotepublic), undefined, undefined, el.checked);
+    } else if (el.dataset.renotepublic) {
+      await api("PUT", "/api/tasting/score", { pizza_id: Number(el.dataset.renotepublic), note_public: el.checked });
+      toast(el.checked ? "Note shows in the results" : "Note kept private");
+    } else if (sandbox && (el.dataset.renote || el.dataset.rescore)) {
       sandboxScore(sandbox, Number(el.dataset.renote || el.dataset.rescore), el.dataset.rescore ? el.value : undefined, el.dataset.renote ? el.value : undefined);
       if (el.dataset.rescore) el.closest("details").querySelector(".s-score").textContent = fmt(Number(el.value), 2);
     } else if (el.dataset.renote) {
@@ -756,6 +767,10 @@ view.addEventListener("change", async (e) => {
     } else if (el.dataset.bringer) {
       await api("POST", `/api/admin/pizzas/${el.dataset.bringer}`, { bringer_id: el.value || null });
       toast("Saved");
+    } else if (el.dataset.actChange === "live-results") {
+      await api("POST", "/api/admin/settings", { live_results: el.checked });
+      me.liveResults = el.checked;
+      toast(el.checked ? "Guests can see live results" : "Live results hidden from guests");
     } else if (el.dataset.actChange === "allow-skip") {
       await api("POST", "/api/admin/settings", { allow_skip: el.checked });
       toast(el.checked ? "Voters can skip a pizza" : "Skipping turned off");

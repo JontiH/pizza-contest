@@ -25,19 +25,35 @@ async function testData(seed) {
     board = await api("GET", "/api/board");
   } catch {}
   const lineup = board?.pizzas.length ? board.pizzas : null;
-  return { full: fakeResults(seed, lineup, board ? Math.max(12, board.guests.length) : 22), realLineup: !!lineup, test: true };
+  const me = board ? await api("GET", "/api/me").catch(() => null) : null;
+  let mine = [];
+  try {
+    mine = JSON.parse(sessionStorage.getItem("sandboxScores") || "[]");
+  } catch {}
+  const you = me?.name ? { name: me.name, scores: lineup ? mine : [] } : null;
+  return {
+    full: fakeResults(seed, lineup, board ? Math.max(12, board.guests.length) : 22, you, board ? board.guests.map((g) => g.name) : []),
+    realLineup: !!lineup,
+    ownVotes: !!you?.scores.length,
+    test: true,
+    admin: true,
+    official: me?.officialMethod || "",
+  };
 }
 
-function mountTest({ full, realLineup }) {
+function mountTest({ full, realLineup, ownVotes, official }) {
   let shown = 0;
+  let you = full.voters[0].id;
   let timer = null;
   const bar = document.createElement("div");
   bar.className = "card preview-note stack";
   root.before(bar);
-  const explorer = mountExplorer(root, firstScores(full, 0), { official: "" });
+  let final = false;
+  const slice = () => ({ ...firstScores(full, shown), you, allVoters: full.voters, expectedVoters: full.voters.length, final, admin: true });
+  const explorer = mountExplorer(root, slice(), { official });
 
   const draw = () => {
-    explorer.update(firstScores(full, shown));
+    explorer.update(slice());
     const voted = new Set(full.scores.slice(0, shown).map((o) => o.v)).size;
     bar.querySelector("[data-count]").textContent = `${shown} of ${full.scores.length} votes in, from ${voted} of ${full.voters.length} guests`;
     bar.querySelector("[data-auto]").textContent = timer ? "Pause" : "Auto-play";
@@ -53,7 +69,8 @@ function mountTest({ full, realLineup }) {
   };
 
   bar.innerHTML = `
-    <div><strong>Test mode.</strong> ${realLineup ? "Today's real lineup" : "Made-up pizzas"}, made-up guests and votes. Nothing is saved.</div>
+    <div><strong>Test mode.</strong> ${realLineup ? "Today's real lineup" : "Made-up pizzas"}, made-up guests and votes. Nothing is saved.
+      ${ownVotes ? `${esc(full.voters[0].name)}'s votes are the ones you cast in Try vote mode.` : `${esc(full.voters[0].name)} gets made-up votes; cast your own in Admin > Try vote mode (test).`}</div>
     <div data-count class="hint"></div>
     <div class="row">
       <button class="small" data-add="1">+1 vote</button>
@@ -62,8 +79,20 @@ function mountTest({ full, realLineup }) {
       <button class="small secondary" data-auto></button>
       <button class="small secondary" data-all>All</button>
       <button class="small link" data-reset>Reset</button>
+      <label class="small"><input type="checkbox" data-final> Voting finished</label>
+      <label class="small">View as <select data-you>${full.voters.map((v) => `<option value="${v.id}">${esc(v.name)}</option>`).join("")}</select></label>
     </div>
     <div class="hint"><a href="?test=${Math.floor(Math.random() * 1e6) + 2}">New fake votes</a> · <a href="/app/count.html?test">Ballot-by-ballot count</a> · <a href="/app/#admin">Back to Admin</a></div>`;
+  bar.addEventListener("change", (e) => {
+    if (e.target.dataset.final !== undefined) {
+      final = e.target.checked;
+      draw();
+    }
+    if (e.target.dataset.you !== undefined) {
+      you = Number(e.target.value);
+      draw();
+    }
+  });
   bar.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
