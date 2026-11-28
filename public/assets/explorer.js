@@ -1,6 +1,6 @@
 import { Needle } from "./needle.js";
 import { PHOTOS } from "./pizzas.js";
-import { CATEGORY_LABELS, METHODS, agreementLeague, analyse, person, rank, ballotsFor, stats } from "./tally.js";
+import { CATEGORY_LABELS, METHODS, deviationLeague, analyse, person, rank, ballotsFor, stats } from "./tally.js";
 import { $, esc, fmt, medal, ordinal } from "./ui.js";
 
 
@@ -256,6 +256,7 @@ export function mountExplorer(root, initial, { official = "" } = {}) {
               ? "Slice order made no difference."
               : `Each extra slice ${slope < 0 ? "cost" : "added"} <strong>${fmt(Math.abs(slope), 2)}</strong> points.`,
         },
+        ...ateAll(a, voter, data),
       ])}</div>
       ${orderChart(a, order)}
       </details>
@@ -423,10 +424,21 @@ export function mountExplorer(root, initial, { official = "" } = {}) {
     return out.length ? `<div class="facts">${awards(out)}</div>` : "";
   }
 
+  // Share of the pizzas they could still have tried: everything on the
+  // table, minus pizzas that ran out before they got to them.
+  function progress(v, own) {
+    const tried = new Set(data.scores.filter((o) => o.v === v).map((o) => o.p));
+    const possible = data.pizzas.filter((p) => tried.has(p.id) || !p.out).length;
+    if (!possible) return "";
+    const share = Math.round((tried.size / possible) * 100);
+    return `<div class="finished"><span><strong>${share}%</strong> finished · ${tried.size} of ${possible} pizzas</span><span class="track"><span style="width:${share}%"></span></span></div>`;
+  }
+
   function personRanking(v, own) {
     const info = person(data, v);
     const all = analyse(data, null).stats;
     return `
+      ${progress(v, own)}
       ${own ? "" : "<h3>Their ranking</h3>"}
       <table class="list">
         <tr class="hint"><td></td><td></td><td>${own ? "You" : "Them"}</td><td>Everyone</td><td></td></tr>
@@ -597,6 +609,28 @@ function orderScores(a, order) {
 }
 
 // Plain-language facts about the current tab, as award cards.
+// Everyone who has tried every pizza on the table in this tab.
+function ateAll(a, voter, data) {
+  const who = (v) => `<button class="link" data-voter="${v}">${esc(voter.get(v).name)}</button>`;
+  const all = a.ids.length;
+  if (!all || !a.ballots.size) return [];
+  // A pizza that ran out before someone got to it doesn't count against them.
+  const out = new Set(data.pizzas.filter((p) => p.out).map((p) => p.id));
+  const done = [...a.ballots].filter(([, b]) => a.ids.every((id) => b.has(id) || out.has(id))).map(([v]) => v);
+  const closest = [...a.ballots].map(([v, b]) => ({ v, n: b.size })).sort((x, y) => y.n - x.n)[0];
+  return [
+    {
+      icon: "🏁",
+      title: `Ate all ${all}`,
+      colour: "#2e7d32",
+      wide: true,
+      body: done.length
+        ? done.sort((x, y) => voter.get(x).name.localeCompare(voter.get(y).name)).map(who).join(", ")
+        : `Nobody yet. ${who(closest.v)} is closest with ${closest.n}.`,
+    },
+  ];
+}
+
 function funFacts(a, data, voter, pname, order) {
   const facts = [];
   const link = (id) => `<button class="link" data-pizza="${id}">${pname(id)}</button>`;
@@ -618,10 +652,10 @@ function funFacts(a, data, voter, pname, order) {
     facts.push({ icon: "🥰", title: "Easiest to please", colour: "#c2187a", body: `${who(people[people.length - 1].v)}. Averaged ${fmt(people[people.length - 1].m, 1)}.` });
   }
 
-  const league = agreementLeague(data);
+  const league = deviationLeague({ ...data, scores: data.scores.filter((o) => a.ids.includes(o.p)) });
   if (league.length >= 3) {
-    facts.push({ icon: "🐑", title: "Biggest sheep", colour: "#5c6bc0", body: `${who(league[0].v)}. Scored the most like the room.` });
-    facts.push({ icon: "🐺", title: "Lone wolf", colour: "#37474f", body: `${who(league[league.length - 1].v)}. Scored the least like the room.` });
+    facts.push({ icon: "🐑", title: "Biggest sheep", colour: "#5c6bc0", body: `${who(league[0].v)}. Closest to the room's average: off by ${fmt(league[0].gap, 1)} points per pizza.` });
+    facts.push({ icon: "🐺", title: "Lone wolf", colour: "#37474f", body: `${who(league[league.length - 1].v)}. Furthest from the room's average: off by ${fmt(league[league.length - 1].gap, 1)} points per pizza.` });
   }
 
   const ranks = orderScores(a, order);

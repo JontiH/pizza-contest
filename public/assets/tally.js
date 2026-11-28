@@ -408,9 +408,24 @@ export function person(data, voterId) {
   };
 }
 
-export function agreementLeague(data) {
-  return data.voters
-    .map((v) => ({ v: v.id, r: person(data, v.id).agreement }))
-    .filter((x) => Number.isFinite(x.r))
-    .sort((a, b) => b.r - a.r);
+// Each voter's average gap, in points, between their score and everyone
+// else's average for the same pizza. Smallest gap first. Voters need at
+// least 3 pizzas that someone else also scored.
+export function deviationLeague(data) {
+  const byPizza = new Map();
+  for (const o of data.scores) {
+    if (!byPizza.has(o.p)) byPizza.set(o.p, []);
+    byPizza.get(o.p).push(o);
+  }
+  const out = [];
+  for (const v of data.voters) {
+    const gaps = [];
+    for (const o of data.scores) {
+      if (o.v !== v.id) continue;
+      const others = byPizza.get(o.p).filter((x) => x.v !== v.id).map((x) => x.s);
+      if (others.length) gaps.push(Math.abs(o.s - mean(others)));
+    }
+    if (gaps.length >= 3) out.push({ v: v.id, gap: mean(gaps), n: gaps.length });
+  }
+  return out.sort((a, b) => a.gap - b.gap);
 }

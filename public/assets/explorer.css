@@ -135,3 +135,6 @@ dialog .dots { max-width: 22rem; display: block; margin: 0 auto; }
   .race-body .needle-row { grid-template-columns: 6rem 1fr 6rem; }
   .race-body .head.mid { width: 4.4rem; height: 4.4rem; }
 }
+.finished { display: grid; gap: 0.35rem; margin-bottom: 0.8rem; }
+.finished .track { height: 0.6rem; background: #f0e7da; border-radius: 0.3rem; overflow: hidden; }
+.finished .track span { display: block; height: 100%; background: #19a34a; transition: width 0.4s; }
