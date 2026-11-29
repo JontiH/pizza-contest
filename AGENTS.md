@@ -7,7 +7,7 @@ time to score from 1 to 10. Results are counted several ways and published.
 
 ## Layout
 
-- `public/index.html`: home page with the dancing slice (`assets/dancer.js`;
+- `public/index.html`: home page. Once results are public (`/pub/info` says `revealed`) the main button becomes "See the results", a "Finished" badge sits on the v2, and "Enter the site" is a text link underneath. The page has the dancing slice (`assets/dancer.js`;
   routines are pose functions; the home page plays `MEDLEY`, 30 seconds).
   `assets/pizza-dance.gif` is an export of it, used as the link preview.
 - `public/app/`: the guest app (Lineup, Info, Vote, Results, Admin tabs).
@@ -148,3 +148,51 @@ that file even if empty, or wrangler loads `.env` (with the API token) into
 the Worker.
 
 Host Node is too old for wrangler, so everything runs in `node:22-slim`.
+
+## Running an event
+
+Lessons from the first run. Nothing here is specific to guests or secrets.
+
+Before the party:
+
+- Preview with real data is fine, but clear it afterwards. Test votes
+  (`tastings`) and box numbers (`pizzas.arrived_at`) stay in D1 until you
+  delete them, and a leftover box number puts a pizza on the table.
+- Check the settings before opening tasting: phase, `official_method`,
+  `allow_skip`, `live_results`. No tastings and no arrived pizzas.
+- Take a full D1 export before each deploy on the day. Exports contain
+  emails, so keep them out of the repo (the repo is public).
+- Test the Vote tab with Admin > "Try vote mode (test)" and the results page
+  with `/results/?test`. Neither touches the database.
+- Pizza photos are self-hosted in `public/assets/pizzas/`, named by the
+  pizza's database ID and listed in `public/assets/pizzas.js`. Square crops
+  at 192px; a few needed hand-cropping.
+
+Working on prod:
+
+- Read or change D1 with wrangler (`d1 execute --remote`) from the
+  `node:22-slim` container. Keep SQL files outside the repo.
+- SQLite can't alter a CHECK constraint, so changing one means rebuilding
+  the table (see `0009_score_zero.sql`). Migrations run in CI before the
+  deploy, so a bad one blocks the deploy.
+- The zone caches .js and .css for 4 hours; `stamp-assets.sh` is why a
+  deploy shows up immediately. Don't link a script or stylesheet in a way
+  its regex doesn't match (see the script).
+- Local port 8788 may be taken by another project. Use a compose override
+  that maps another port and run it with `-p <name>` so the volumes stay
+  separate.
+
+Checking UI changes:
+
+- Screenshot at phone width (390px) and desktop. Most guests are on phones.
+- For states that depend on the phase, mock the endpoint in the browser
+  (for example `/pub/info` returning `{"revealed": true}` to see the home
+  page after results go public) instead of changing prod.
+
+After the party:
+
+- Set the phase to `revealed`. The home page then leads with "See the
+  results" and the Finished badge on its own.
+- Ideas not done: pick one official counting method, show the podium
+  elsewhere, and a generic (non-pizza) data model. See `README.md` for what
+  to change when reusing the site.
