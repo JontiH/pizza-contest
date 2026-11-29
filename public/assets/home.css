@@ -29,8 +29,29 @@
 .title .v { color: var(--red); text-shadow: 0.05em 0.06em 0 #ffc93c; }
 .home .when { margin: 0.5rem 0 0; color: var(--muted); font-size: 1.15rem; letter-spacing: 0.04em; }
 .home .enter { margin-top: 0.4rem; font-size: 1.25rem; padding: 0.75rem 2.8rem; border-radius: 999px; }
-.home .results-link { margin-top: 0.4rem; }
-.home .results-link[hidden] { display: none; }
+.home .site-link { margin-top: 0.2rem; font-size: 0.95rem; }
+.title .v { position: relative; display: inline-block; }
+.title .badge {
+  position: absolute;
+  top: -3.1rem;
+  right: -1.9rem;
+  display: grid;
+  place-items: center;
+  width: 4.2rem;
+  height: 4.2rem;
+  border-radius: 50%;
+  background: #ffc93c;
+  border: 3px solid var(--ink);
+  color: var(--ink);
+  font: 700 0.75rem/1 system-ui, sans-serif;
+  letter-spacing: 0;
+  white-space: nowrap;
+  text-shadow: none;
+  -webkit-text-stroke: 0;
+  transform: rotate(12deg);
+  box-shadow: 0.15rem 0.18rem 0 var(--red);
+}
+.home [hidden] { display: none; }
 
 .guy { width: min(72vw, 270px); height: auto; margin: 0.5rem 0 0.2rem; overflow: visible; }
 .guy path, .guy circle, .guy ellipse { stroke: var(--ink); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }

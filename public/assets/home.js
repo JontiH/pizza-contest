@@ -20,6 +20,8 @@ if (still) {
 fetch("/pub/info")
   .then((r) => r.json())
   .then((info) => {
-    if (info.revealed) document.getElementById("results-link").hidden = false;
+    if (!info.revealed) return;
+    for (const id of ["results-link", "site-link", "badge"]) document.getElementById(id).hidden = false;
+    document.getElementById("enter").hidden = true;
   })
   .catch(() => {});
